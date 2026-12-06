@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>写真整理ツール</title>
+<style>
+  :root { --accent: #2563eb; --danger: #dc2626; --bg: #f5f5f4; --card: #fff; --text: #1c1917; --muted: #78716c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { position: sticky; top: 0; z-index: 10; background: var(--card); border-bottom: 1px solid #e7e5e4; padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  h1 { font-size: 18px; margin: 0 12px 0 0; }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid #d6d3d1; background: #fff; cursor: pointer; }
+  button:hover:not(:disabled) { background: #f5f5f4; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.primary:hover { background: #1d4ed8; }
+  button.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+  button.danger:hover:not(:disabled) { background: #b91c1c; }
+  label.opt { display: flex; gap: 4px; align-items: center; font-size: 14px; color: var(--muted); }
+  #status { margin-left: auto; font-size: 14px; color: var(--muted); }
+  #size { width: 100px; }
+  main { padding: 16px; }
+  #notice { max-width: 640px; margin: 48px auto; background: var(--card); border-radius: 12px; padding: 24px; line-height: 1.7; }
+  #notice.warn { border: 2px solid var(--danger); }
+  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--thumb, 180px), 1fr)); gap: 12px; }
+  .item { position: relative; background: var(--card); border-radius: 10px; overflow: hidden; border: 3px solid transparent; transition: border-color .1s; }
+  .item.checked { border-color: var(--danger); }
+  .item .ph { width: 100%; aspect-ratio: 1; background: #e7e5e4; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; cursor: zoom-in; }
+  .item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .item.checked img { opacity: .6; }
+  .item .cb { position: absolute; top: 6px; left: 6px; width: 30px; height: 30px; background: rgba(255,255,255,.9); border-radius: 6px; display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+  .item .cb input { width: 20px; height: 20px; cursor: pointer; accent-color: var(--danger); }
+  .item .name { font-size: 12px; padding: 6px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item .meta { font-size: 11px; padding: 0 8px 6px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #viewer { position: fixed; inset: 0; background: rgba(0,0,0,.9); display: none; align-items: center; justify-content: center; z-index: 50; flex-direction: column; gap: 12px; }
+  #viewer.open { display: flex; }
+  #viewer img { max-width: 94vw; max-height: 82vh; object-fit: contain; }
+  #viewer .bar { color: #fff; display: flex; gap: 12px; align-items: center; font-size: 14px; }
+  #viewer .bar button { background: #333; color: #fff; border-color: #555; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📷 写真整理ツール</h1>
+  <button id="pick" class="primary">フォルダを選ぶ</button>
+  <label class="opt"><input type="checkbox" id="recursive" checked> サブフォルダも含める</label>
+  <button id="selAll" disabled>すべて選択</button>
+  <button id="selNone" disabled>選択解除</button>
+  <button id="del" class="danger" disabled>チェックした写真を削除</button>
+  <label class="opt">サイズ <input type="range" id="size" min="100" max="360" value="180"></label>
+  <span id="status"></span>
+</header>
+<main>
+  <div id="notice">
+    <p><b>使い方</b></p>
+    <ol>
+      <li>「フォルダを選ぶ」で写真があるフォルダ（例: ピクチャ）を選びます。</li>
+      <li>ブラウザが「編集を許可しますか？」と聞いてくるので許可します。</li>
+      <li>消したい写真の左上にチェックを入れます（写真をクリックすると大きく表示されます）。</li>
+      <li>「チェックした写真を削除」を押します。</li>
+    </ol>
+    <p style="color:var(--danger)"><b>注意:</b> 削除した写真は<b>ゴミ箱に入らず完全に消えます</b>。元に戻せないので、大事な写真はバックアップしてから使ってください。</p>
+    <p style="color:var(--muted);font-size:14px">対応ブラウザ: パソコン版の Google Chrome / Microsoft Edge。写真はこのパソコンの中だけで処理され、どこにも送信されません。</p>
+  </div>
+  <div id="grid"></div>
+</main>
+<div id="viewer">
+  <img id="vimg" alt="">
+  <div class="bar">
+    <button id="vprev">◀ 前</button>
+    <label><input type="checkbox" id="vcheck"> 削除する</label>
+    <span id="vname"></span>
+    <button id="vnext">次 ▶</button>
+    <button id="vclose">閉じる (Esc)</button>
+  </div>
+</div>
+<script>
+const EXT = /\.(jpe?g|png|gif|webp|bmp|avif|svg|heic|heif|tiff?)$/i;
+const $ = id => document.getElementById(id);
+const grid = $('grid'), notice = $('notice');
+let photos = [];   // {name, path, file, dir, el, url, checked}
+let viewIdx = -1;
+
+if (!('showDirectoryPicker' in window)) {
+  notice.classList.add('warn');
+  notice.innerHTML = '<p><b>このブラウザでは使えません。</b></p><p>パソコン版の <b>Google Chrome</b> か <b>Microsoft Edge</b> でこのファイルを開いてください。（Safari・Firefox・スマホでは、フォルダ内のファイルを削除する機能がありません）</p>';
+  $('pick').disabled = true;
+}
+
+const fmtSize = b => b < 1024*1024 ? (b/1024).toFixed(0)+' KB' : (b/1024/1024).toFixed(1)+' MB';
+const fmtDate = t => new Date(t).toLocaleString('ja-JP', {year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+
+function updateStatus(msg) {
+  const n = photos.filter(p => p.checked).length;
+  $('status').textContent = msg ?? `${photos.length} 枚中 ${n} 枚を選択中`;
+  $('del').disabled = n === 0;
+  $('del').textContent = n ? `チェックした ${n} 枚を削除` : 'チェックした写真を削除';
+  $('selAll').disabled = $('selNone').disabled = photos.length === 0;
+}
+
+async function scan(dir, path, recursive, out) {
+  for await (const [name, h] of dir.entries()) {
+    if (h.kind === 'file' && EXT.test(name)) {
+      out.push({ name, path: path + name, handle: h, dir });
+      if (out.length % 50 === 0) updateStatus(`読み込み中… ${out.length} 枚`);
+    } else if (h.kind === 'directory' && recursive && !name.startsWith('.')) {
+      try { await scan(h, path + name + '/', recursive, out); } catch (e) { console.warn(e); }
+    }
+  }
+}
+
+// 画面に見えたものだけ読み込む（大量の写真でも重くならないように）
+const io = new IntersectionObserver(entries => {
+  for (const e of entries) {
+    const p = photos[e.target.dataset.i];
+    if (!p) continue;
+    if (e.isIntersecting && !p.url) loadThumb(p);
+    else if (!e.isIntersecting && p.url) { // 画面外に出たらメモリ解放
+      URL.revokeObjectURL(p.url); p.url = null;
+      p.el.querySelector('.ph').innerHTML = '';
+    }
+  }
+}, { rootMargin: '600px' });
+
+async function loadThumb(p) {
+  try {
+    p.file = p.file || await p.handle.getFile();
+    p.el.querySelector('.meta').textContent = `${fmtSize(p.file.size)} ・ ${fmtDate(p.file.lastModified)}`;
+    p.url = URL.createObjectURL(p.file);
+    const img = new Image();
+    img.loading = 'lazy'; img.decoding = 'async'; img.alt = p.name;
+    img.onerror = () => { p.el.querySelector('.ph').textContent = 'プレビュー不可'; };
+    img.src = p.url;
+    const ph = p.el.querySelector('.ph'); ph.innerHTML = ''; ph.appendChild(img);
+  } catch (e) { p.el.querySelector('.ph').textContent = '読み込み失敗'; }
+}
+
+function setChecked(p, v) {
+  p.checked = v;
+  p.el.classList.toggle('checked', v);
+  p.el.querySelector('input').checked = v;
+  updateStatus();
+}
+
+function render() {
+  io.disconnect();
+  grid.innerHTML = '';
+  photos.forEach((p, i) => {
+    const el = document.createElement('div');
+    el.className = 'item'; el.dataset.i = i;
+    el.innerHTML = `<div class="ph">…</div><label class="cb" title="削除する写真としてチェック"><input type="checkbox"></label><div class="name"></div><div class="meta"></div>`;
+    el.querySelector('.name').textContent = p.path;
+    el.querySelector('.name').title = p.path;
+    el.querySelector('input').addEventListener('change', e => setChecked(p, e.target.checked));
+    el.querySelector('.ph').addEventListener('click', () => openViewer(photos.indexOf(p)));
+    p.el = el;
+    grid.appendChild(el);
+    io.observe(el);
+  });
+  updateStatus();
+}
+
+$('pick').onclick = async () => {
+  let root;
+  try { root = await window.showDirectoryPicker({ mode: 'readwrite', id: 'photos', startIn: 'pictures' }); }
+  catch (e) { return; } // キャンセル
+  photos.forEach(p => p.url && URL.revokeObjectURL(p.url));
+  photos = [];
+  notice.style.display = 'none';
+  grid.innerHTML = '';
+  updateStatus('読み込み中…');
+  const list = [];
+  await scan(root, '', $('recursive').checked, list);
+  list.sort((a, b) => a.path.localeCompare(b.path, 'ja', { numeric: true }));
+  photos = list.map(x => ({ ...x, checked: false }));
+  if (!photos.length) {
+    notice.style.display = ''; notice.classList.remove('warn');
+    notice.innerHTML = '<p>このフォルダには写真が見つかりませんでした。別のフォルダを選んでください。</p>';
+  }
+  render();
+};
+
+$('selAll').onclick = () => photos.forEach(p => setChecked(p, true));
+$('selNone').onclick = () => photos.forEach(p => setChecked(p, false));
+$('size').oninput = e => grid.style.setProperty('--thumb', e.target.value + 'px');
+
+$('del').onclick = async () => {
+  const targets = photos.filter(p => p.checked);
+  if (!targets.length) return;
+  const preview = targets.slice(0, 10).map(p => '・' + p.path).join('\n') + (targets.length > 10 ? `\n…ほか ${targets.length - 10} 枚` : '');
+  if (!confirm(`${targets.length} 枚の写真を削除します。\n\nゴミ箱には入らず、完全に消えます。元に戻せません。\n\n${preview}\n\n本当に削除しますか？`)) return;
+  let ok = 0; const failed = [];
+  for (const p of targets) {
+    try {
+      await p.dir.removeEntry(p.name);
+      ok++;
+      if (p.url) URL.revokeObjectURL(p.url);
+      io.unobserve(p.el); p.el.remove(); p.removed = true;
+    } catch (e) { failed.push(p.path + '（' + e.message + '）'); }
+    updateStatus(`削除中… ${ok}/${targets.length}`);
+  }
+  photos = photos.filter(p => !p.removed);
+  photos.forEach((p, i) => p.el.dataset.i = i);
+  updateStatus();
+  alert(`${ok} 枚を削除しました。` + (failed.length ? `\n\n削除できなかった写真 (${failed.length} 枚):\n` + failed.join('\n') : ''));
+};
+
+// 拡大表示
+async function openViewer(i) {
+  if (i < 0 || i >= photos.length) return;
+  viewIdx = i;
+  const p = photos[i];
+  p.file = p.file || await p.handle.getFile();
+  const old = $('vimg').src; if (old.startsWith('blob:')) URL.revokeObjectURL(old);
+  $('vimg').src = URL.createObjectURL(p.file);
+  $('vname').textContent = `${i + 1} / ${photos.length}　${p.path}`;
+  $('vcheck').checked = p.checked;
+  $('viewer').classList.add('open');
+}
+function closeViewer() { $('viewer').classList.remove('open'); viewIdx = -1; }
+$('vclose').onclick = closeViewer;
+$('vprev').onclick = () => openViewer(viewIdx - 1);
+$('vnext').onclick = () => openViewer(viewIdx + 1);
+$('vcheck').onchange = e => setChecked(photos[viewIdx], e.target.checked);
+$('viewer').onclick = e => { if (e.target.id === 'viewer') closeViewer(); };
+document.addEventListener('keydown', e => {
+  if (viewIdx < 0) return;
+  if (e.key === 'Escape') closeViewer();
+  else if (e.key === 'ArrowLeft') openViewer(viewIdx - 1);
+  else if (e.key === 'ArrowRight') openViewer(viewIdx + 1);
+  else if (e.key === ' ' || e.key === 'Delete') { e.preventDefault(); setChecked(photos[viewIdx], !photos[viewIdx].checked); $('vcheck').checked = photos[viewIdx].checked; }
+});
+</script>
+</body>
+</html>
