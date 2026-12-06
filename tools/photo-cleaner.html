@@ -24,7 +24,7 @@
   main { padding: 16px; }
   #notice { max-width: 640px; margin: 48px auto; background: var(--card); border-radius: 12px; padding: 24px; line-height: 1.7; }
   #notice.warn { border: 2px solid var(--danger); }
-  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--thumb, 180px), 1fr)); gap: 12px; }
+  #grid { user-select: none; -webkit-user-select: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--thumb, 180px), 1fr)); gap: 12px; }
   .item { position: relative; background: var(--card); border-radius: 10px; overflow: hidden; border: 3px solid transparent; transition: border-color .1s; }
   .item.checked { border-color: var(--danger); }
   .item .ph { width: 100%; aspect-ratio: 1; background: #e7e5e4; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; cursor: zoom-in; }
@@ -65,7 +65,7 @@
       <li>「フォルダを選ぶ」で写真があるフォルダ（例: ピクチャ）を選びます。</li>
       <li>ブラウザが「編集を許可しますか？」と聞いてくるので許可します。</li>
       <li>「西暦」「四半期」「月」で表示する写真を絞り込めます（日付は写真の撮影日。撮影日の情報がない写真はファイルの更新日）。</li>
-      <li>消したい写真の左上にチェックを入れます（写真をクリックすると大きく表示されます）。</li>
+      <li>消したい写真の左上にチェックを入れます。1枚目にチェックを入れたあと、<b>Shift キーを押しながら</b>別の写真（チェック欄か写真）をクリックすると、その間の写真をまとめて選択できます（写真をクリックすると大きく表示されます）。</li>
       <li>「チェックした写真をゴミ箱フォルダへ」を押すと、選んだフォルダの中の <b>「_削除予定」フォルダ</b>へ写真が移動します。</li>
       <li>本当に要らないと確認できたら「ゴミ箱フォルダを空にする」で完全に削除します。</li>
     </ol>
@@ -94,6 +94,7 @@ let rootDir = null;
 let all = [];      // フォルダ内の全写真 {name, path, handle, dir, date, dateSrc, size, el, url, checked}
 let photos = [];   // いま表示している写真（絞り込み後）
 let viewIdx = -1;
+let anchor = -1;      // Shift+クリックの起点（最後にクリックした写真の番号）
 let loadingMsg = '';  // 撮影日読み取り中の進み具合
 
 if (!('showDirectoryPicker' in window)) {
@@ -150,11 +151,27 @@ async function loadThumb(p) {
   } catch (e) { p.el.querySelector('.ph').textContent = '読み込み失敗'; }
 }
 
-function setChecked(p, v) {
+function setChecked(p, v, quiet) {
   p.checked = v;
-  p.el.classList.toggle('checked', v);
-  p.el.querySelector('input').checked = v;
+  if (p.el) { p.el.classList.toggle('checked', v); p.el.querySelector('input').checked = v; }
+  if (!quiet) updateStatus();
+}
+// 起点から i 番目までをまとめて v にする
+function setRange(i, v) {
+  const [a, b] = anchor <= i ? [anchor, i] : [i, anchor];
+  for (let k = a; k <= b; k++) setChecked(photos[k], v, true);
   updateStatus();
+}
+function onCheckboxClick(p, e) {
+  const i = photos.indexOf(p), v = e.target.checked;
+  if (e.shiftKey && anchor >= 0 && anchor < photos.length) setRange(i, v);
+  else setChecked(p, v);
+  anchor = i;
+}
+function onPhotoClick(p, e) {
+  const i = photos.indexOf(p);
+  if (e.shiftKey && anchor >= 0 && anchor < photos.length) { setRange(i, true); anchor = i; }
+  else openViewer(i);
 }
 
 function setMeta(p) {
@@ -166,6 +183,7 @@ function setMeta(p) {
 }
 
 function render() {
+  anchor = -1;
   io.disconnect();
   all.forEach(p => { if (p.url) { URL.revokeObjectURL(p.url); p.url = null; } p.shown = false; });
   photos.forEach(p => p.shown = true);
@@ -178,8 +196,8 @@ function render() {
     el.querySelector('.name').title = p.path;
     p.el = el; setMeta(p);
     if (p.checked) el.classList.add('checked'), el.querySelector('input').checked = true;
-    el.querySelector('input').addEventListener('change', e => setChecked(p, e.target.checked));
-    el.querySelector('.ph').addEventListener('click', () => openViewer(photos.indexOf(p)));
+    el.querySelector('input').addEventListener('click', e => onCheckboxClick(p, e));
+    el.querySelector('.ph').addEventListener('click', e => onPhotoClick(p, e));
     p.el = el;
     grid.appendChild(el);
     io.observe(el);
@@ -351,8 +369,8 @@ function applyFilter() {
 }
 $('year').onchange = $('quarter').onchange = $('month').onchange = () => { updateFilterOptions(); applyFilter(); };
 
-$('selAll').onclick = () => photos.forEach(p => setChecked(p, true));
-$('selNone').onclick = () => photos.forEach(p => setChecked(p, false));
+$('selAll').onclick = () => { photos.forEach(p => setChecked(p, true, true)); updateStatus(); };
+$('selNone').onclick = () => { photos.forEach(p => setChecked(p, false, true)); updateStatus(); };
 $('size').oninput = e => grid.style.setProperty('--thumb', e.target.value + 'px');
 
 // ゴミ箱フォルダ内の移動先（元のサブフォルダ構成を再現）
