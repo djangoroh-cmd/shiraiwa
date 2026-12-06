@@ -47,7 +47,8 @@
   <label class="opt"><input type="checkbox" id="recursive" checked> サブフォルダも含める</label>
   <button id="selAll" disabled>すべて選択</button>
   <button id="selNone" disabled>選択解除</button>
-  <button id="del" class="danger" disabled>チェックした写真を削除</button>
+  <button id="del" class="danger" disabled>チェックした写真をゴミ箱フォルダへ</button>
+  <button id="empty" disabled title="ゴミ箱フォルダの中身を完全に削除します">ゴミ箱フォルダを空にする</button>
   <label class="opt">サイズ <input type="range" id="size" min="100" max="360" value="180"></label>
   <span id="status"></span>
 </header>
@@ -58,9 +59,11 @@
       <li>「フォルダを選ぶ」で写真があるフォルダ（例: ピクチャ）を選びます。</li>
       <li>ブラウザが「編集を許可しますか？」と聞いてくるので許可します。</li>
       <li>消したい写真の左上にチェックを入れます（写真をクリックすると大きく表示されます）。</li>
-      <li>「チェックした写真を削除」を押します。</li>
+      <li>「チェックした写真をゴミ箱フォルダへ」を押すと、選んだフォルダの中の <b>「_削除予定」フォルダ</b>へ写真が移動します。</li>
+      <li>本当に要らないと確認できたら「ゴミ箱フォルダを空にする」で完全に削除します。</li>
     </ol>
-    <p style="color:var(--danger)"><b>注意:</b> 削除した写真は<b>ゴミ箱に入らず完全に消えます</b>。元に戻せないので、大事な写真はバックアップしてから使ってください。</p>
+    <p><b>元に戻すには:</b> エクスプローラー（Mac は Finder）で「_削除予定」フォルダを開き、写真を元の場所へ戻してください。サブフォルダの構成もそのまま残っています。</p>
+    <p style="color:var(--danger)"><b>注意:</b> 「ゴミ箱フォルダを空にする」で消した写真は、パソコンのゴミ箱にも入らず<b>完全に消えます</b>。</p>
     <p style="color:var(--muted);font-size:14px">対応ブラウザ: パソコン版の Google Chrome / Microsoft Edge。写真はこのパソコンの中だけで処理され、どこにも送信されません。</p>
   </div>
   <div id="grid"></div>
@@ -69,7 +72,7 @@
   <img id="vimg" alt="">
   <div class="bar">
     <button id="vprev">◀ 前</button>
-    <label><input type="checkbox" id="vcheck"> 削除する</label>
+    <label><input type="checkbox" id="vcheck"> ゴミ箱へ</label>
     <span id="vname"></span>
     <button id="vnext">次 ▶</button>
     <button id="vclose">閉じる (Esc)</button>
@@ -79,6 +82,8 @@
 const EXT = /\.(jpe?g|png|gif|webp|bmp|avif|svg|heic|heif|tiff?)$/i;
 const $ = id => document.getElementById(id);
 const grid = $('grid'), notice = $('notice');
+const TRASH = '_削除予定';
+let rootDir = null;
 let photos = [];   // {name, path, file, dir, el, url, checked}
 let viewIdx = -1;
 
@@ -95,7 +100,7 @@ function updateStatus(msg) {
   const n = photos.filter(p => p.checked).length;
   $('status').textContent = msg ?? `${photos.length} 枚中 ${n} 枚を選択中`;
   $('del').disabled = n === 0;
-  $('del').textContent = n ? `チェックした ${n} 枚を削除` : 'チェックした写真を削除';
+  $('del').textContent = n ? `チェックした ${n} 枚をゴミ箱フォルダへ` : 'チェックした写真をゴミ箱フォルダへ';
   $('selAll').disabled = $('selNone').disabled = photos.length === 0;
 }
 
@@ -104,7 +109,7 @@ async function scan(dir, path, recursive, out) {
     if (h.kind === 'file' && EXT.test(name)) {
       out.push({ name, path: path + name, handle: h, dir });
       if (out.length % 50 === 0) updateStatus(`読み込み中… ${out.length} 枚`);
-    } else if (h.kind === 'directory' && recursive && !name.startsWith('.')) {
+    } else if (h.kind === 'directory' && recursive && !name.startsWith('.') && name !== TRASH) {
       try { await scan(h, path + name + '/', recursive, out); } catch (e) { console.warn(e); }
     }
   }
@@ -149,7 +154,7 @@ function render() {
   photos.forEach((p, i) => {
     const el = document.createElement('div');
     el.className = 'item'; el.dataset.i = i;
-    el.innerHTML = `<div class="ph">…</div><label class="cb" title="削除する写真としてチェック"><input type="checkbox"></label><div class="name"></div><div class="meta"></div>`;
+    el.innerHTML = `<div class="ph">…</div><label class="cb" title="ゴミ箱フォルダへ移す写真としてチェック"><input type="checkbox"></label><div class="name"></div><div class="meta"></div>`;
     el.querySelector('.name').textContent = p.path;
     el.querySelector('.name').title = p.path;
     el.querySelector('input').addEventListener('change', e => setChecked(p, e.target.checked));
@@ -165,6 +170,8 @@ $('pick').onclick = async () => {
   let root;
   try { root = await window.showDirectoryPicker({ mode: 'readwrite', id: 'photos', startIn: 'pictures' }); }
   catch (e) { return; } // キャンセル
+  rootDir = root;
+  $('empty').disabled = false;
   photos.forEach(p => p.url && URL.revokeObjectURL(p.url));
   photos = [];
   notice.style.display = 'none';
@@ -185,25 +192,80 @@ $('selAll').onclick = () => photos.forEach(p => setChecked(p, true));
 $('selNone').onclick = () => photos.forEach(p => setChecked(p, false));
 $('size').oninput = e => grid.style.setProperty('--thumb', e.target.value + 'px');
 
+// ゴミ箱フォルダ内の移動先（元のサブフォルダ構成を再現）
+async function trashDirFor(path) {
+  let d = await rootDir.getDirectoryHandle(TRASH, { create: true });
+  const parts = path.split('/').slice(0, -1);
+  for (const part of parts) d = await d.getDirectoryHandle(part, { create: true });
+  return d;
+}
+async function exists(dir, name) {
+  try { await dir.getFileHandle(name); return true; } catch { return false; }
+}
+async function uniqueName(dir, name) {
+  if (!await exists(dir, name)) return name;
+  const dot = name.lastIndexOf('.');
+  const base = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : '';
+  for (let i = 2; ; i++) { const n = `${base} (${i})${ext}`; if (!await exists(dir, n)) return n; }
+}
+async function moveToTrash(p) {
+  const dest = await trashDirFor(p.path);
+  const newName = await uniqueName(dest, p.name);
+  // まずブラウザの「移動」機能を試す（日時なども保たれる）
+  if (typeof p.handle.move === 'function') {
+    try { await p.handle.move(dest, newName); return; } catch (e) { console.warn('move失敗、コピー方式に切替', e); }
+  }
+  // 使えない場合: コピー → 正しくコピーできたのを確認してから元を削除
+  const file = await p.handle.getFile();
+  const nh = await dest.getFileHandle(newName, { create: true });
+  try {
+    const w = await nh.createWritable(); await w.write(file); await w.close();
+    const copied = await nh.getFile();
+    if (copied.size !== file.size) throw new Error('コピーのサイズが一致しません');
+  } catch (e) {
+    try { await dest.removeEntry(newName); } catch {}
+    throw e;
+  }
+  await p.dir.removeEntry(p.name);
+}
+
 $('del').onclick = async () => {
   const targets = photos.filter(p => p.checked);
   if (!targets.length) return;
   const preview = targets.slice(0, 10).map(p => '・' + p.path).join('\n') + (targets.length > 10 ? `\n…ほか ${targets.length - 10} 枚` : '');
-  if (!confirm(`${targets.length} 枚の写真を削除します。\n\nゴミ箱には入らず、完全に消えます。元に戻せません。\n\n${preview}\n\n本当に削除しますか？`)) return;
+  if (!confirm(`${targets.length} 枚の写真を「${TRASH}」フォルダへ移動します。\n（あとで元に戻せます）\n\n${preview}\n\nよろしいですか？`)) return;
   let ok = 0; const failed = [];
   for (const p of targets) {
     try {
-      await p.dir.removeEntry(p.name);
+      await moveToTrash(p);
       ok++;
       if (p.url) URL.revokeObjectURL(p.url);
       io.unobserve(p.el); p.el.remove(); p.removed = true;
     } catch (e) { failed.push(p.path + '（' + e.message + '）'); }
-    updateStatus(`削除中… ${ok}/${targets.length}`);
+    updateStatus(`移動中… ${ok}/${targets.length}`);
   }
   photos = photos.filter(p => !p.removed);
   photos.forEach((p, i) => p.el.dataset.i = i);
   updateStatus();
-  alert(`${ok} 枚を削除しました。` + (failed.length ? `\n\n削除できなかった写真 (${failed.length} 枚):\n` + failed.join('\n') : ''));
+  alert(`${ok} 枚を「${TRASH}」フォルダへ移動しました。` + (failed.length ? `\n\n移動できなかった写真 (${failed.length} 枚):\n` + failed.join('\n') : ''));
+};
+
+async function countFiles(dir) {
+  let n = 0;
+  for await (const [, h] of dir.entries()) n += h.kind === 'file' ? 1 : await countFiles(h);
+  return n;
+}
+$('empty').onclick = async () => {
+  if (!rootDir) return;
+  let trash;
+  try { trash = await rootDir.getDirectoryHandle(TRASH); } catch { alert('ゴミ箱フォルダは空です。'); return; }
+  const n = await countFiles(trash);
+  if (n === 0) { await rootDir.removeEntry(TRASH, { recursive: true }); alert('ゴミ箱フォルダは空です。'); return; }
+  if (!confirm(`「${TRASH}」フォルダの中の ${n} 個のファイルを完全に削除します。\n\nパソコンのゴミ箱にも入らず、元に戻せません。\n\n本当に削除しますか？`)) return;
+  try {
+    await rootDir.removeEntry(TRASH, { recursive: true });
+    alert(`${n} 個のファイルを完全に削除しました。`);
+  } catch (e) { alert('削除できませんでした: ' + e.message); }
 };
 
 // 拡大表示
