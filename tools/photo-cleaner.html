@@ -50,6 +50,7 @@
   <label class="opt">四半期 <select id="quarter" disabled>
     <option value="">すべて</option><option value="1">Q1（1〜3月）</option><option value="2">Q2（4〜6月）</option><option value="3">Q3（7〜9月）</option><option value="4">Q4（10〜12月）</option>
   </select></label>
+  <label class="opt">月 <select id="month" disabled><option value="">すべて</option></select></label>
   <button id="selAll" disabled title="いま表示している写真をすべてチェック">すべて選択</button>
   <button id="selNone" disabled>選択解除</button>
   <button id="del" class="danger" disabled>チェックした写真をゴミ箱フォルダへ</button>
@@ -63,7 +64,7 @@
     <ol>
       <li>「フォルダを選ぶ」で写真があるフォルダ（例: ピクチャ）を選びます。</li>
       <li>ブラウザが「編集を許可しますか？」と聞いてくるので許可します。</li>
-      <li>「西暦」「四半期」で表示する写真を絞り込めます（日付は写真の撮影日。撮影日の情報がない写真はファイルの更新日）。</li>
+      <li>「西暦」「四半期」「月」で表示する写真を絞り込めます（日付は写真の撮影日。撮影日の情報がない写真はファイルの更新日）。</li>
       <li>消したい写真の左上にチェックを入れます（写真をクリックすると大きく表示されます）。</li>
       <li>「チェックした写真をゴミ箱フォルダへ」を押すと、選んだフォルダの中の <b>「_削除予定」フォルダ</b>へ写真が移動します。</li>
       <li>本当に要らないと確認できたら「ゴミ箱フォルダを空にする」で完全に削除します。</li>
@@ -93,6 +94,7 @@ let rootDir = null;
 let all = [];      // フォルダ内の全写真 {name, path, handle, dir, date, dateSrc, size, el, url, checked}
 let photos = [];   // いま表示している写真（絞り込み後）
 let viewIdx = -1;
+let loadingMsg = '';  // 撮影日読み取り中の進み具合
 
 if (!('showDirectoryPicker' in window)) {
   notice.classList.add('warn');
@@ -106,7 +108,7 @@ const fmtDate = t => new Date(t).toLocaleString('ja-JP', {year:'numeric',month:'
 function updateStatus(msg) {
   const n = all.filter(p => p.checked).length;
   const hidden = all.filter(p => p.checked && !p.shown).length;
-  $('status').textContent = msg ?? `表示 ${photos.length} 枚（全 ${all.length} 枚）・${n} 枚を選択中` + (hidden ? `（うち ${hidden} 枚は非表示）` : '');
+  $('status').textContent = msg ?? loadingMsg + `表示 ${photos.length} 枚（全 ${all.length} 枚）・${n} 枚を選択中` + (hidden ? `（うち ${hidden} 枚は非表示）` : '');
   $('del').disabled = n === 0;
   $('del').textContent = n ? `チェックした ${n} 枚をゴミ箱フォルダへ` : 'チェックした写真をゴミ箱フォルダへ';
   $('selAll').disabled = $('selNone').disabled = photos.length === 0;
@@ -155,6 +157,14 @@ function setChecked(p, v) {
   updateStatus();
 }
 
+function setMeta(p) {
+  const m = p.el && p.el.querySelector('.meta');
+  if (!m) return;
+  if (p.date === undefined) { m.textContent = '日付を読み取り中…'; return; }
+  m.textContent = `${fmtDate(p.date)} ${p.dateSrc === 'exif' ? '撮影' : '更新'} ・ ${fmtSize(p.size)}`;
+  m.title = p.dateSrc === 'exif' ? '写真に記録された撮影日' : '撮影日の情報がないため、ファイルの更新日';
+}
+
 function render() {
   io.disconnect();
   all.forEach(p => { if (p.url) { URL.revokeObjectURL(p.url); p.url = null; } p.shown = false; });
@@ -166,8 +176,7 @@ function render() {
     el.innerHTML = `<div class="ph">…</div><label class="cb" title="ゴミ箱フォルダへ移す写真としてチェック"><input type="checkbox"></label><div class="name"></div><div class="meta"></div>`;
     el.querySelector('.name').textContent = p.path;
     el.querySelector('.name').title = p.path;
-    el.querySelector('.meta').textContent = `${fmtDate(p.date)} ${p.dateSrc === 'exif' ? '撮影' : '更新'} ・ ${fmtSize(p.size)}`;
-    el.querySelector('.meta').title = p.dateSrc === 'exif' ? '写真に記録された撮影日' : '撮影日の情報がないため、ファイルの更新日';
+    p.el = el; setMeta(p);
     if (p.checked) el.classList.add('checked'), el.querySelector('input').checked = true;
     el.querySelector('input').addEventListener('change', e => setChecked(p, e.target.checked));
     el.querySelector('.ph').addEventListener('click', () => openViewer(photos.indexOf(p)));
@@ -186,23 +195,28 @@ $('pick').onclick = async () => {
   $('empty').disabled = false;
   all.forEach(p => p.url && URL.revokeObjectURL(p.url));
   all = []; photos = [];
-  $('year').disabled = $('quarter').disabled = true;
+  $('year').disabled = $('quarter').disabled = $('month').disabled = true;
   notice.style.display = 'none';
   grid.innerHTML = '';
   updateStatus('読み込み中…');
   const list = [];
   await scan(root, '', $('recursive').checked, list);
-  await readDates(list);
-  list.sort((a, b) => a.date - b.date || a.path.localeCompare(b.path, 'ja', { numeric: true }));
+  // まず一覧をすぐ表示（撮影日は裏で読み取る）
+  list.sort((a, b) => a.path.localeCompare(b.path, 'ja', { numeric: true }));
   all = list.map(x => ({ ...x, checked: false }));
-  $('year').value = ''; $('quarter').value = '';
-  updateFilterOptions();
   photos = all.slice();
   if (!all.length) {
     notice.style.display = ''; notice.classList.remove('warn');
     notice.innerHTML = '<p>このフォルダには写真が見つかりませんでした。別のフォルダを選んでください。</p>';
   }
   render();
+  const t0 = performance.now();
+  await readDates(all);
+  console.log(`撮影日の読み取り: ${all.length} 枚 ${((performance.now() - t0) / 1000).toFixed(1)} 秒`);
+  all.sort((a, b) => a.date - b.date || a.path.localeCompare(b.path, 'ja', { numeric: true }));
+  $('year').value = ''; $('quarter').value = ''; $('month').value = '';
+  updateFilterOptions();
+  updateStatus();
 };
 
 // ---- 撮影日の読み取り ----
@@ -244,54 +258,98 @@ function tiffDate(v, t) {
   if (!m || +m[1] < 1900) return null;
   return new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
 }
+// 読み取った撮影日はブラウザ内（IndexedDB）に保存し、2回目以降はファイルを読まずに済ませる
+function openCache() {
+  return new Promise(res => {
+    try {
+      const rq = indexedDB.open('photo-cleaner', 1);
+      rq.onupgradeneeded = () => rq.result.createObjectStore('dates');
+      rq.onsuccess = () => res(rq.result);
+      rq.onerror = () => res(null);
+    } catch (e) { res(null); }
+  });
+}
+function loadCache(db) {
+  return new Promise(res => {
+    if (!db) return res(new Map());
+    const map = new Map(), st = db.transaction('dates').objectStore('dates');
+    const kr = st.getAllKeys(), vr = st.getAll();
+    vr.onsuccess = () => { kr.result.forEach((k, i) => map.set(k, vr.result[i])); res(map); };
+    vr.onerror = () => res(map);
+  });
+}
+function saveCache(db, entries) {
+  if (!db || !entries.length) return;
+  try { const st = db.transaction('dates', 'readwrite').objectStore('dates'); entries.forEach(([k, v]) => st.put(v, k)); } catch (e) {}
+}
+
 async function readDates(list) {
+  const db = await openCache();
+  const cache = await loadCache(db);
+  const fresh = [];
   let done = 0, next = 0;
   const worker = async () => {
     while (next < list.length) {
       const p = list[next++];
       try {
-        const f = await p.handle.getFile();
-        p.size = f.size; p.date = f.lastModified; p.dateSrc = 'mtime';
-        if (/\.jpe?g$/i.test(p.name)) {
-          const d = exifDate(await f.slice(0, 256 * 1024).arrayBuffer());
-          if (d) { p.date = d; p.dateSrc = 'exif'; }
+        const f = await p.handle.getFile();   // ここはファイル情報だけで、中身は読まない
+        p.size = f.size;
+        const key = `${p.path}|${f.size}|${f.lastModified}`;
+        const hit = cache.get(key);
+        if (hit) { p.date = hit.d; p.dateSrc = hit.s; }
+        else {
+          p.date = f.lastModified; p.dateSrc = 'mtime';
+          if (/\.jpe?g$/i.test(p.name)) {
+            // EXIF は必ずファイルの先頭 64KB 以内にあるので、そこだけ読む
+            const d = exifDate(await f.slice(0, 64 * 1024).arrayBuffer());
+            if (d) { p.date = d; p.dateSrc = 'exif'; }
+          }
+          fresh.push([key, { d: p.date, s: p.dateSrc }]);
         }
       } catch (e) { p.size = p.size || 0; p.date = p.date || 0; p.dateSrc = 'mtime'; }
-      if (++done % 100 === 0) updateStatus(`撮影日を読み取り中… ${done} / ${list.length} 枚`);
+      if (p.shown) setMeta(p);
+      if (++done % 200 === 0) { loadingMsg = `撮影日を読み取り中 ${done}/${list.length}… `; updateStatus(); }
     }
   };
-  await Promise.all(Array.from({ length: 16 }, worker));
+  await Promise.all(Array.from({ length: 32 }, worker));
+  loadingMsg = '';
+  saveCache(db, fresh);
 }
 
-// ---- 西暦・四半期での絞り込み ----
+// ---- 西暦・四半期・月での絞り込み ----
 const yearOf = p => new Date(p.date).getFullYear();
-const qOf = p => Math.floor(new Date(p.date).getMonth() / 3) + 1;
+const monthOf = p => new Date(p.date).getMonth() + 1;
+const qOf = p => Math.floor((monthOf(p) - 1) / 3) + 1;
 function updateFilterOptions() {
-  const ysel = $('year'), qsel = $('quarter'), cur = ysel.value;
+  const ysel = $('year'), qsel = $('quarter'), msel = $('month'), cur = ysel.value;
   const counts = {};
   all.forEach(p => counts[yearOf(p)] = (counts[yearOf(p)] || 0) + 1);
   const years = Object.keys(counts).sort((a, b) => b - a);
   ysel.innerHTML = `<option value="">すべての年（${all.length} 枚）</option>` +
     years.map(y => `<option value="${y}">${y}年（${counts[y]} 枚）</option>`).join('');
   ysel.value = years.includes(cur) ? cur : '';
+  // 四半期（選んだ年の中の枚数）
   const inYear = all.filter(p => !ysel.value || yearOf(p) == ysel.value);
   const labels = ['', 'Q1（1〜3月）', 'Q2（4〜6月）', 'Q3（7〜9月）', 'Q4（10〜12月）'];
-  for (let q = 1; q <= 4; q++) {
-    const n = inYear.filter(p => qOf(p) === q).length;
-    qsel.options[q].textContent = `${labels[q]}（${n} 枚）`;
-  }
+  for (let q = 1; q <= 4; q++) qsel.options[q].textContent = `${labels[q]}（${inYear.filter(p => qOf(p) === q).length} 枚）`;
   qsel.options[0].textContent = `すべて（${inYear.length} 枚）`;
-  ysel.disabled = qsel.disabled = all.length === 0;
+  // 月（四半期を選んでいればその3か月だけ）
+  const q = +qsel.value, curM = msel.value;
+  const inQ = inYear.filter(p => !q || qOf(p) === q);
+  const months = q ? [q * 3 - 2, q * 3 - 1, q * 3] : [1,2,3,4,5,6,7,8,9,10,11,12];
+  msel.innerHTML = `<option value="">すべて（${inQ.length} 枚）</option>` +
+    months.map(m => `<option value="${m}">${m}月（${inQ.filter(p => monthOf(p) === m).length} 枚）</option>`).join('');
+  msel.value = months.includes(+curM) ? curM : '';
+  ysel.disabled = qsel.disabled = msel.disabled = all.length === 0;
 }
 function applyFilter() {
-  const y = $('year').value, q = $('quarter').value;
+  const y = $('year').value, q = $('quarter').value, m = $('month').value;
   closeViewer();
-  photos = all.filter(p => (!y || yearOf(p) == y) && (!q || qOf(p) == q));
+  photos = all.filter(p => (!y || yearOf(p) == y) && (!q || qOf(p) == q) && (!m || monthOf(p) == m));
   render();
   window.scrollTo(0, 0);
 }
-$('year').onchange = () => { updateFilterOptions(); applyFilter(); };
-$('quarter').onchange = applyFilter;
+$('year').onchange = $('quarter').onchange = $('month').onchange = () => { updateFilterOptions(); applyFilter(); };
 
 $('selAll').onclick = () => photos.forEach(p => setChecked(p, true));
 $('selNone').onclick = () => photos.forEach(p => setChecked(p, false));
