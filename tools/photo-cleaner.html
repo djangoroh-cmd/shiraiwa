@@ -106,7 +106,7 @@ function updateStatus(msg) {
 
 async function scan(dir, path, recursive, out) {
   for await (const [name, h] of dir.entries()) {
-    if (h.kind === 'file' && EXT.test(name)) {
+    if (h.kind === 'file' && EXT.test(name) && !name.startsWith('.')) {
       out.push({ name, path: path + name, handle: h, dir });
       if (out.length % 50 === 0) updateStatus(`読み込み中… ${out.length} 枚`);
     } else if (h.kind === 'directory' && recursive && !name.startsWith('.') && name !== TRASH) {
